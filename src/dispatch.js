@@ -20,11 +20,16 @@ async function dispatch(orderId) {
 
     const r = (await c.query('SELECT lat,lng FROM users WHERE id=$1', [o.restaurant_id])).rows[0];
     const nearby = await redis.geosearch('riders', 'FROMLONLAT', r.lng, r.lat, 'BYRADIUS', 5, 'km', 'ASC');
-    for (const riderId of nearby) {
+    // Lock the candidate riders (in id order, so jobs can't deadlock) before counting their load.
+    const cands = nearby.slice(0, 20);
+    const locked = new Map((await c.query(
+      "SELECT id, capacity FROM users WHERE id = ANY($1) AND role='rider' ORDER BY id FOR UPDATE", [cands]))
+      .rows.map((x) => [x.id, x.capacity]));
+    for (const riderId of cands) {
       const seen = Number(await redis.zscore('seen', riderId));
       if (Date.now() - seen > 60_000) continue;
-      const u = (await c.query("SELECT capacity FROM users WHERE id=$1 AND role='rider'", [riderId])).rows[0];
-      if (!u) continue;
+      const capacity = locked.get(riderId);
+      if (capacity === undefined) continue;
       const offered = await c.query(
         "SELECT 1 FROM offers WHERE order_id=$1 AND rider_id=$2 AND expires_at > now() - interval '5 minutes'",
         [orderId, riderId]);
@@ -32,7 +37,7 @@ async function dispatch(orderId) {
       const pending = (await c.query(
         "SELECT count(*)::int n FROM offers WHERE rider_id=$1 AND status='PENDING' AND expires_at>now()",
         [riderId])).rows[0].n;
-      if (await load(c, riderId) + pending >= u.capacity) continue;
+      if (await load(c, riderId) + pending >= capacity) continue;
       await c.query("INSERT INTO offers(order_id,rider_id,expires_at) VALUES($1,$2,now()+interval '30 seconds')",
         [orderId, riderId]);
       return 30_200;

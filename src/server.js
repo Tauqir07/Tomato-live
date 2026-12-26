@@ -41,6 +41,9 @@ app.post('/api/payments/webhook', express.raw({ type: '*/*' }), async (req, res)
 
 app.use(express.json());
 
+app.get('/', (req, res) => res.json({ name: 'Tomato Live', docs: '/docs' }));
+app.get('/health', (req, res) => res.json({ ok: true }));
+
 app.post('/api/auth/register', async (req, res) => {
   const b = z.object({ email: z.string().email(), password: z.string().min(8),
     role: z.enum(['customer', 'restaurant', 'rider']) }).merge(geo).parse(req.body);
