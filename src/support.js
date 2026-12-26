@@ -10,32 +10,38 @@ export function classify(o) {
   return 'ON_TIME';
 }
 
-export async function answer(question, order) {
-  const facts = { status: order.status, paid: order.paid, rider_assigned: !!order.rider_id, delay_reason: classify(order) };
-  const fallback = `Your order is ${facts.status}. Delay check: ${facts.delay_reason}.`;
-  if (!process.env.ANTHROPIC_API_KEY) return { answer: fallback, ...facts };
+const factsOf = (o) => ({ status: o.status, paid: o.paid, rider_assigned: !!o.rider_id,
+  minutes_in_this_status: Math.round((Date.now() - new Date(o.updated_at)) / 60000),
+  delay_reason: classify(o) });
 
-  const tools = [{ name: 'get_order_status', description: 'Real data for the current order',
-    input_schema: { type: 'object', properties: {} } }];
-  const call = async (messages, tool_choice) => {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST', signal: AbortSignal.timeout(10000),
-      headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 300, tools, tool_choice, messages,
-        system: 'Answer briefly using only the tool data. Never invent a status or time.' }) });
-    if (!res.ok) throw new Error(`model error ${res.status}`);
-    return res.json();
-  };
+// Groq is OpenAI-compatible, so one function covers any such provider.
+async function chat(body) {
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST', signal: AbortSignal.timeout(10000),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+    body: JSON.stringify({ model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile', temperature: 0, ...body }) });
+  if (!res.ok) throw new Error(`model error ${res.status}`);
+  return (await res.json()).choices[0].message;
+}
+
+export async function answer(question, order) {
+  const facts = factsOf(order);
+  const fallback = `Your order is ${facts.status}. Delay check: ${facts.delay_reason}.`;
+  if (!process.env.GROQ_API_KEY) return { answer: fallback, ...facts, source: 'template' };
+  const tools = [{ type: 'function', function: { name: 'get_order_status',
+    description: 'Get the real, current status of the order being asked about',
+    parameters: { type: 'object', properties: {} } } }];
+  const system = 'You are order support. Answer in 1-2 sentences using only data from the tool. Never invent a status, time or reason.';
   try {
-    const messages = [{ role: 'user', content: question }];
-    const first = await call(messages, { type: 'tool', name: 'get_order_status' });
-    const use = first.content.find((b) => b.type === 'tool_use');
-    messages.push({ role: 'assistant', content: first.content },
-      { role: 'user', content: [{ type: 'tool_result', tool_use_id: use.id, content: JSON.stringify(facts) }] });
-    const second = await call(messages, { type: 'none' });
-    return { answer: second.content.find((b) => b.type === 'text')?.text ?? fallback, ...facts };
+    const messages = [{ role: 'system', content: system }, { role: 'user', content: question }];
+    const first = await chat({ messages, tools, tool_choice: 'required' });
+    const call = first.tool_calls?.[0];
+    if (!call) throw new Error('model did not call the tool');
+    messages.push(first, { role: 'tool', tool_call_id: call.id, content: JSON.stringify(facts) });
+    const second = await chat({ messages });
+    return { answer: second.content || fallback, ...facts, source: 'tool_call' };
   } catch (e) {
     console.error(e.message);
-    return { answer: fallback, ...facts };
+    return { answer: fallback, ...facts, source: 'template' };
   }
 }

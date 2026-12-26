@@ -7,7 +7,7 @@ import swagger from 'swagger-ui-express';
 import { z } from 'zod';
 import { db, redis, newRedis, tx, fail, sign, auth, km, publish } from './core.js';
 import { enqueue, startWorker, accept, offersFor } from './dispatch.js';
-import { answer } from './support.js';
+import { answer, classify } from './support.js';
 
 const app = express();
 const env = process.env;
@@ -166,6 +166,16 @@ app.get('/api/orders/:id/track', auth(), async (req, res) => {
 app.post('/api/support/ask', auth('customer', 'admin'), async (req, res) => {
   const b = z.object({ order_id: uuid, question: z.string().min(1).max(500) }).parse(req.body);
   res.json(await answer(b.question, await visibleOrder(b.order_id, req.user)));
+});
+
+// Ops view: every unfinished order with its delay reason.
+app.get('/api/admin/delayed-orders', auth('admin'), async (req, res) => {
+  const rows = (await db.query("SELECT * FROM orders WHERE status NOT IN ('DELIVERED','CANCELLED')")).rows;
+  const orders = rows.map((o) => ({ id: o.id, status: o.status, delay_reason: classify(o), updated_at: o.updated_at }))
+    .filter((o) => o.delay_reason !== 'ON_TIME');
+  const counts = {};
+  for (const o of orders) counts[o.delay_reason] = (counts[o.delay_reason] || 0) + 1;
+  res.json({ counts, orders });
 });
 
 const paths = {};
