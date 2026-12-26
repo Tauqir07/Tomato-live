@@ -4,9 +4,17 @@ let failed = 0;
 const check = (name, ok, extra = '') => { if (!ok) failed++; console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : extra); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(method, path, token, body, headers = {}) {
-  const res = await fetch(B + path, { method, body: body && JSON.stringify(body),
-    headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...headers } });
-  return { status: res.status, body: await res.json() };
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(B + path, { method, body: body && JSON.stringify(body),
+        headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...headers } });
+      return { status: res.status, body: await res.json() };
+    } catch (e) {
+      // A connect timeout means the request never reached the server, so resending is safe.
+      if (e.cause?.code !== 'UND_ERR_CONNECT_TIMEOUT' || attempt >= 4) throw e;
+      await sleep(1000);
+    }
+  }
 }
 const spot = () => ({ lat: Math.random() * 100 - 50, lng: Math.random() * 300 - 150 });
 const actors = async (riders, near, capacity = 2) =>
